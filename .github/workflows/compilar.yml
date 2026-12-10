@@ -1,0 +1,101 @@
+name: Compilar AppsYago v2
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  android:
+    name: App Android (APK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Localizar o projeto
+        run: |
+          F=$(find . -path '*/android/settings.gradle.kts' -not -path './.git/*' | head -1)
+          if [ -z "$F" ]; then
+            Z=$(find . -name '*.zip' -not -path './.git/*' | head -1)
+            if [ -n "$Z" ]; then unzip -q -o "$Z" -d _projeto; fi
+            F=$(find . -path '*/android/settings.gradle.kts' -not -path './.git/*' | head -1)
+          fi
+          if [ -z "$F" ]; then
+            echo "::error::Nao encontrei a pasta android com o arquivo settings.gradle.kts. Confira se as pastas foram enviadas."
+            find . -maxdepth 3 -not -path './.git*' | head -60
+            exit 1
+          fi
+          P=$(dirname "$(dirname "$F")")
+          echo "PROJ=$P" >> "$GITHUB_ENV"
+          echo "Projeto encontrado em: $P"
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Testes e APK
+        run: |
+          cd "$PROJ/android"
+          gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace
+
+      - name: Guardar o APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: YK-Disparos-apk
+          path: ${{ env.PROJ }}/android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+
+  retransmissor:
+    name: Retransmissor de status (Cloudflare)
+    runs-on: ubuntu-latest
+    env:
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Localizar o projeto
+        run: |
+          F=$(find . -path '*/worker/wrangler.toml' -not -path './.git/*' -not -path '*/node_modules/*' | head -1)
+          if [ -z "$F" ]; then
+            Z=$(find . -name '*.zip' -not -path './.git/*' | head -1)
+            if [ -n "$Z" ]; then unzip -q -o "$Z" -d _projeto; fi
+            F=$(find . -path '*/worker/wrangler.toml' -not -path './.git/*' -not -path '*/node_modules/*' | head -1)
+          fi
+          if [ -z "$F" ]; then
+            echo "::error::Nao encontrei a pasta worker com o arquivo wrangler.toml. Confira se as pastas foram enviadas."
+            exit 1
+          fi
+          P=$(dirname "$(dirname "$F")")
+          echo "PROJ=$P" >> "$GITHUB_ENV"
+          echo "Projeto encontrado em: $P"
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Testes
+        run: |
+          cd "$PROJ/worker"
+          npm ci && npm test && npm run typecheck
+
+      - name: Publicar no Cloudflare
+        if: env.CF_TOKEN != ''
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: ${{ env.PROJ }}/worker
+          secrets: |
+            WA_APP_SECRET
+            WA_VERIFY_TOKEN
+            APP_KEY
+        env:
+          WA_APP_SECRET: ${{ secrets.WA_APP_SECRET }}
+          WA_VERIFY_TOKEN: ${{ secrets.WA_VERIFY_TOKEN }}
+          APP_KEY: ${{ secrets.APP_KEY }}
